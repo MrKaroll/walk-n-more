@@ -8,6 +8,9 @@ import GoalSelector from '../../components/GoalSelector';
 import ExerciseCard from '../../components/ExerciseCard';
 import ThemeToggle from '../../components/ThemeToggle';
 import { useAppTheme } from '../../contexts/ThemeContext';
+import ExerciseHistory, {
+  type ExerciseSession,
+} from '../../components/ExerciseHistory';
 
 export default function HomeScreen() {
   const [steps, setSteps] = useState(0);
@@ -20,6 +23,9 @@ export default function HomeScreen() {
   const [exerciseStartSteps, setExerciseStartSteps] = useState(0);
   const [exerciseSteps, setExerciseSteps] = useState(0);
   const [exerciseType, setExerciseType] = useState<'walk' | 'run'>('walk');
+  const [exerciseStartTime, setExerciseStartTime] = useState<number | null>(null);
+  const [exerciseDurationSeconds, setExerciseDurationSeconds] = useState(0);
+  const [exerciseHistory, setExerciseHistory] = useState<ExerciseSession[]>([]);
 
 const dailyStepLengthMeters = 0.75;
 const dailyCaloriesPerStep = 0.04;
@@ -154,17 +160,99 @@ useEffect(() => {
 const handleStartExercise = () => {
   setExerciseStartSteps(steps);
   setExerciseSteps(0);
+  setExerciseDurationSeconds(0);
+  setExerciseStartTime(Date.now());
   setIsExerciseActive(true);
 };
 
-const handleStopExercise = () => {
+const handleStopExercise = async () => {
+  const finalExerciseSteps = Math.max(steps - exerciseStartSteps, 0);
+
+  const finalDurationSeconds = exerciseStartTime
+    ? Math.floor((Date.now() - exerciseStartTime) / 1000)
+    : exerciseDurationSeconds;
+
+  const finalDistanceKm = Number(
+    ((finalExerciseSteps * exerciseStepLengthMeters) / 1000).toFixed(2)
+  );
+
+  const finalCalories = Math.round(finalExerciseSteps * exerciseCaloriesPerStep);
+
+  setExerciseSteps(finalExerciseSteps);
+  setExerciseDurationSeconds(finalDurationSeconds);
   setIsExerciseActive(false);
+  setExerciseStartTime(null);
+
+  if (finalExerciseSteps === 0) {
+    return;
+  }
+
+  const newSession: ExerciseSession = {
+    id: `${Date.now()}`,
+    type: exerciseType,
+    date: new Date().toISOString(),
+    durationSeconds: finalDurationSeconds,
+    steps: finalExerciseSteps,
+    distanceKm: finalDistanceKm,
+    calories: finalCalories,
+  };
+
+  const updatedHistory = [newSession, ...exerciseHistory].slice(0, 10);
+
+  try {
+    setExerciseHistory(updatedHistory);
+    await AsyncStorage.setItem('exerciseHistory', JSON.stringify(updatedHistory));
+  } catch (error) {
+    console.log(error);
+  }
 };
 
 const handleResetExercise = () => {
   setIsExerciseActive(false);
+  setExerciseStartTime(null);
   setExerciseStartSteps(steps);
   setExerciseSteps(0);
+  setExerciseDurationSeconds(0);
+};
+
+useEffect(() => {
+  const loadExerciseHistory = async () => {
+    try {
+      const storedHistory = await AsyncStorage.getItem('exerciseHistory');
+
+      if (storedHistory) {
+        setExerciseHistory(JSON.parse(storedHistory));
+      }
+    } catch (error) {
+      console.log(error);
+    }
+  };
+
+  loadExerciseHistory();
+}, []);
+
+useEffect(() => {
+  if (!isExerciseActive || !exerciseStartTime) {
+    return;
+  }
+
+  const interval = setInterval(() => {
+    const duration = Math.floor((Date.now() - exerciseStartTime) / 1000);
+    setExerciseDurationSeconds(duration);
+  }, 1000);
+
+  return () => {
+    clearInterval(interval);
+  };
+}, [isExerciseActive, exerciseStartTime]);
+
+const handleClearExerciseHistory = async () => {
+  try {
+    setExerciseHistory([]);
+    await AsyncStorage.removeItem('exerciseHistory');
+  } catch (error) {
+    console.log(error);
+  }
 };
 
 return (
@@ -194,6 +282,12 @@ return (
             onStop={handleStopExercise}
             onReset={handleResetExercise}
             colors={colors}
+          />
+
+          <ExerciseHistory
+            history={exerciseHistory}
+            colors={colors}
+            onClearHistory={handleClearExerciseHistory}
           />
 
 <View style={styles.statsRow}>
