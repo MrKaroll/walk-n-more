@@ -11,8 +11,11 @@ import { useAppTheme } from '../../contexts/ThemeContext';
 import ExerciseHistory, {
   type ExerciseSession,
 } from '../../components/ExerciseHistory';
+import StartupSplash from '../../components/StartupSplash';
 
 export default function HomeScreen() {
+  const [showStartupSplash, setShowStartupSplash] = useState(true);
+
   const [steps, setSteps] = useState(0);
   const [history, setHistory] = useState<Record<string, number>>({});
   const [goal, setGoal] = useState(8000);
@@ -42,6 +45,16 @@ const exerciseDistanceKm = (
 ).toFixed(2);
 
 const exerciseCalories = Math.round(exerciseSteps * exerciseCaloriesPerStep);
+
+useEffect(() => {
+  const timer = setTimeout(() => {
+    setShowStartupSplash(false);
+  }, 1800);
+
+  return () => {
+    clearTimeout(timer);
+  };
+}, []);
 
 useEffect(() => {
   const loadGoal = async () => {
@@ -254,6 +267,10 @@ const handleClearExerciseHistory = async () => {
     console.log(error);
   }
 };
+
+if (showStartupSplash) {
+  return <StartupSplash />;
+}
 
 return (
   <LinearGradient colors={colors.backgroundGradient} style={styles.container}>
