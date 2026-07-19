@@ -19,15 +19,23 @@ export default function HomeScreen() {
   const [isExerciseActive, setIsExerciseActive] = useState(false);
   const [exerciseStartSteps, setExerciseStartSteps] = useState(0);
   const [exerciseSteps, setExerciseSteps] = useState(0);
+  const [exerciseType, setExerciseType] = useState<'walk' | 'run'>('walk');
 
-  const stepLengthMeters = 0.75;
-  const caloriesPerStep = 0.04;
+const dailyStepLengthMeters = 0.75;
+const dailyCaloriesPerStep = 0.04;
 
-  const distanceKm = ((steps * stepLengthMeters) / 1000).toFixed(1);
-  const calories = Math.round(steps * caloriesPerStep);
+const exerciseStepLengthMeters = exerciseType === 'run' ? 1.0 : 0.75;
+const exerciseCaloriesPerStep = exerciseType === 'run' ? 0.07 : 0.04;
 
-  const exerciseDistanceKm = ((exerciseSteps * stepLengthMeters) / 1000).toFixed(2);
-  const exerciseCalories = Math.round(exerciseSteps * caloriesPerStep);
+const distanceKm = ((steps * dailyStepLengthMeters) / 1000).toFixed(1);
+const calories = Math.round(steps * dailyCaloriesPerStep);
+
+const exerciseDistanceKm = (
+  (exerciseSteps * exerciseStepLengthMeters) /
+  1000
+).toFixed(2);
+
+const exerciseCalories = Math.round(exerciseSteps * exerciseCaloriesPerStep);
 
 useEffect(() => {
   const loadGoal = async () => {
@@ -176,10 +184,12 @@ return (
           <GoalSelector goal={goal} onChangeGoal={handleChangeGoal} colors={colors} />
 
           <ExerciseCard
-            isActive={isExerciseActive}
+          isActive={isExerciseActive}
+            exerciseType={exerciseType}
             exerciseSteps={exerciseSteps}
             exerciseDistanceKm={exerciseDistanceKm}
             exerciseCalories={exerciseCalories}
+            onChangeExerciseType={setExerciseType}
             onStart={handleStartExercise}
             onStop={handleStopExercise}
             onReset={handleResetExercise}

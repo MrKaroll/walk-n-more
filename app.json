@@ -1,7 +1,7 @@
 {
   "expo": {
     "name": "Walk N More",
-    "slug": "walk-n-more",
+    "slug": "step-tracker",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
@@ -50,6 +50,7 @@
       "eas": {
         "projectId": "e04abb3e-2a69-4372-875f-a4f0c9c473c7"
       }
-    }
+    },
+    "owner": "mrkaroll"
   }
 }

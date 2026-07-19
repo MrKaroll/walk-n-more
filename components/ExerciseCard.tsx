@@ -1,11 +1,15 @@
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import type { ThemeColors } from '../constants/theme';
 
+type ExerciseType = 'walk' | 'run';
+
 type Props = {
   isActive: boolean;
+  exerciseType: ExerciseType;
   exerciseSteps: number;
   exerciseDistanceKm: string;
   exerciseCalories: number;
+  onChangeExerciseType: (type: ExerciseType) => void;
   onStart: () => void;
   onStop: () => void;
   onReset: () => void;
@@ -14,18 +18,22 @@ type Props = {
 
 export default function ExerciseCard({
   isActive,
+  exerciseType,
   exerciseSteps,
   exerciseDistanceKm,
   exerciseCalories,
+  onChangeExerciseType,
   onStart,
   onStop,
   onReset,
   colors,
 }: Props) {
+  const title = exerciseType === 'run' ? 'Running' : 'Exercise Walk';
+
   return (
     <View style={[styles.container, { backgroundColor: colors.card }]}>
       <View style={styles.header}>
-        <Text style={[styles.title, { color: colors.text }]}>Exercise Walk</Text>
+        <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
 
         <View
           style={[
@@ -46,8 +54,52 @@ export default function ExerciseCard({
         </View>
       </View>
 
+      <View style={styles.typeSelector}>
+        <TouchableOpacity
+          style={[
+            styles.typeButton,
+            { backgroundColor: colors.option },
+            exerciseType === 'walk' && { backgroundColor: colors.accent },
+          ]}
+          onPress={() => onChangeExerciseType('walk')}
+          disabled={isActive}
+        >
+          <Text
+            style={[
+              styles.typeButtonText,
+              { color: colors.text },
+              exerciseType === 'walk' && { color: colors.white },
+            ]}
+          >
+            Walk
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[
+            styles.typeButton,
+            { backgroundColor: colors.option },
+            exerciseType === 'run' && { backgroundColor: colors.accent },
+          ]}
+          onPress={() => onChangeExerciseType('run')}
+          disabled={isActive}
+        >
+          <Text
+            style={[
+              styles.typeButtonText,
+              { color: colors.text },
+              exerciseType === 'run' && { color: colors.white },
+            ]}
+          >
+            Run
+          </Text>
+        </TouchableOpacity>
+      </View>
+
       <Text style={[styles.steps, { color: colors.text }]}>{exerciseSteps}</Text>
-      <Text style={[styles.label, { color: colors.muted }]}>exercise steps</Text>
+      <Text style={[styles.label, { color: colors.muted }]}>
+        {exerciseType === 'run' ? 'running steps' : 'exercise steps'}
+      </Text>
 
       <View style={styles.statsRow}>
         <View style={[styles.statBox, { backgroundColor: colors.cardAlt }]}>
@@ -72,7 +124,7 @@ export default function ExerciseCard({
             onPress={onStart}
           >
             <Text style={[styles.mainButtonText, { color: colors.white }]}>
-              Start Exercise
+              Start {exerciseType === 'run' ? 'Run' : 'Walk'}
             </Text>
           </TouchableOpacity>
         ) : (
@@ -81,7 +133,7 @@ export default function ExerciseCard({
             onPress={onStop}
           >
             <Text style={[styles.mainButtonText, { color: colors.white }]}>
-              Stop Exercise
+              Stop {exerciseType === 'run' ? 'Run' : 'Walk'}
             </Text>
           </TouchableOpacity>
         )}
@@ -93,6 +145,12 @@ export default function ExerciseCard({
           <Text style={[styles.resetButtonText, { color: colors.text }]}>Reset</Text>
         </TouchableOpacity>
       </View>
+
+      {isActive && (
+        <Text style={[styles.hint, { color: colors.muted }]}>
+          Mode cannot be changed while exercise is active.
+        </Text>
+      )}
     </View>
   );
 }
@@ -124,6 +182,24 @@ const styles = StyleSheet.create({
   statusText: {
     fontSize: 12,
     fontWeight: '800',
+  },
+
+  typeSelector: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 18,
+  },
+
+  typeButton: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 999,
+    alignItems: 'center',
+  },
+
+  typeButtonText: {
+    fontSize: 14,
+    fontWeight: '900',
   },
 
   steps: {
@@ -191,5 +267,12 @@ const styles = StyleSheet.create({
   resetButtonText: {
     fontSize: 15,
     fontWeight: '900',
+  },
+
+  hint: {
+    marginTop: 12,
+    fontSize: 12,
+    fontWeight: '600',
+    textAlign: 'center',
   },
 });
