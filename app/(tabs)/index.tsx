@@ -1,6 +1,18 @@
+
 import { LinearGradient } from 'expo-linear-gradient';
-import { View, Text, StyleSheet, TouchableOpacity, NativeModules, ScrollView } from 'react-native';
-import { useEffect, useState } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  NativeModules,
+  ScrollView,
+  PermissionsAndroid,
+  Platform,
+  AppState,
+} from 'react-native';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+
 import ProgressRing from '../../components/ProgressRing';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import WeeklyGraph from '../../components/WeeklyGraph';
@@ -13,288 +25,462 @@ import ExerciseHistory, {
 } from '../../components/ExerciseHistory';
 import StartupSplash from '../../components/StartupSplash';
 
+type StepSnapshot = {
+  history: Record<string, number>;
+  totalSteps: number;
+};
+
+// Local date instead of UTC date
+function getLocalDateKey(date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+
+  return `${year}-${month}-${day}`;
+}
+
+// Read steps from Android background service
+async function readNativeStepSnapshot(): Promise<StepSnapshot> {
+  const stepModule = NativeModules.StepModule;
+
+  if (
+    Platform.OS !== 'android' ||
+    !stepModule ||
+    typeof stepModule.getStepSnapshot !== 'function'
+  ) {
+    throw new Error('Native step module is not available');
+  }
+
+  const rawSnapshot = await stepModule.getStepSnapshot();
+  const snapshot = JSON.parse(rawSnapshot);
+
+  if (
+    !snapshot ||
+    !snapshot.history ||
+    typeof snapshot.history !== 'object' ||
+    Array.isArray(snapshot.history) ||
+    !Number.isFinite(snapshot.totalSteps) ||
+    snapshot.totalSteps < 0
+  ) {
+    throw new Error('Invalid step snapshot');
+  }
+
+  return snapshot;
+}
+
 export default function HomeScreen() {
   const [showStartupSplash, setShowStartupSplash] = useState(true);
 
-  const [steps, setSteps] = useState(0);
-  const [history, setHistory] = useState<Record<string, number>>({});
+  const [stepSnapshot, setStepSnapshot] = useState<StepSnapshot>({
+    history: {},
+    totalSteps: 0,
+  });
+
   const [goal, setGoal] = useState(8000);
 
   const { colors, isDarkMode, toggleTheme } = useAppTheme();
 
   const [isExerciseActive, setIsExerciseActive] = useState(false);
   const [exerciseStartSteps, setExerciseStartSteps] = useState(0);
-  const [exerciseSteps, setExerciseSteps] = useState(0);
+  const [finishedExerciseSteps, setFinishedExerciseSteps] = useState(0);
   const [exerciseType, setExerciseType] = useState<'walk' | 'run'>('walk');
   const [exerciseStartTime, setExerciseStartTime] = useState<number | null>(null);
   const [exerciseDurationSeconds, setExerciseDurationSeconds] = useState(0);
   const [exerciseHistory, setExerciseHistory] = useState<ExerciseSession[]>([]);
 
-const dailyStepLengthMeters = 0.75;
-const dailyCaloriesPerStep = 0.04;
+  const snapshotRequestId = useRef(0);
+  const appliedSnapshotId = useRef(0);
+  const exerciseBusy = useRef(false);
 
-const exerciseStepLengthMeters = exerciseType === 'run' ? 1.0 : 0.75;
-const exerciseCaloriesPerStep = exerciseType === 'run' ? 0.07 : 0.04;
+  // Today's steps and full step history
+  const today = getLocalDateKey();
+  const history = stepSnapshot.history;
+  const totalSteps = stepSnapshot.totalSteps;
+  const steps = history[today] ?? 0;
 
-const distanceKm = ((steps * dailyStepLengthMeters) / 1000).toFixed(1);
-const calories = Math.round(steps * dailyCaloriesPerStep);
+  // Exercise uses continuous total instead of daily steps
+  const exerciseSteps = isExerciseActive
+    ? Math.max(totalSteps - exerciseStartSteps, 0)
+    : finishedExerciseSteps;
 
-const exerciseDistanceKm = (
-  (exerciseSteps * exerciseStepLengthMeters) /
-  1000
-).toFixed(2);
+  // Distance and calorie calculations
+  const dailyStepLengthMeters = 0.75;
+  const dailyCaloriesPerStep = 0.04;
 
-const exerciseCalories = Math.round(exerciseSteps * exerciseCaloriesPerStep);
+  const exerciseStepLengthMeters = exerciseType === 'run' ? 1.0 : 0.75;
+  const exerciseCaloriesPerStep = exerciseType === 'run' ? 0.07 : 0.04;
 
-useEffect(() => {
-  const timer = setTimeout(() => {
-    setShowStartupSplash(false);
-  }, 1800);
+  const distanceKm = (
+    (steps * dailyStepLengthMeters) / 1000
+  ).toFixed(1);
 
-  return () => {
-    clearTimeout(timer);
-  };
-}, []);
+  const calories = Math.round(steps * dailyCaloriesPerStep);
 
-useEffect(() => {
-  const loadGoal = async () => {
-    try {
-      const storedGoal = await AsyncStorage.getItem('dailyGoal');
+  const exerciseDistanceKm = (
+    (exerciseSteps * exerciseStepLengthMeters) / 1000
+  ).toFixed(2);
 
-      if (storedGoal) {
-        setGoal(Number(storedGoal));
-      }
-    } catch (error) {
-      console.log(error);
-    }
-  };
+  const exerciseCalories = Math.round(
+    exerciseSteps * exerciseCaloriesPerStep
+  );
 
-  loadGoal();
-}, []);
-
-  // 1. Päris sammude lugemine telefoni sensorist
+  // Startup splash
   useEffect(() => {
-    const stepModule =
-      NativeModules.StepModule ||
-      NativeModules.StepCounter ||
-      NativeModules.StepCounterModule;
+    const timer = setTimeout(() => {
+      setShowStartupSplash(false);
+    }, 1800);
 
-    if (!stepModule) {
-      console.log('Step module not found');
-      console.log(Object.keys(NativeModules));
+    return () => {
+      clearTimeout(timer);
+    };
+  }, []);
+
+  // Load saved daily goal
+  useEffect(() => {
+    const loadGoal = async () => {
+      try {
+        const storedGoal = await AsyncStorage.getItem('dailyGoal');
+
+        if (storedGoal) {
+          const savedGoal = Number(storedGoal);
+
+          if (Number.isFinite(savedGoal) && savedGoal > 0) {
+            setGoal(savedGoal);
+          }
+        }
+      } catch (error) {
+        console.log('Failed to load daily goal:', error);
+      }
+    };
+
+    loadGoal();
+  }, []);
+
+  // Update step data from native storage
+  const refreshStepSnapshot = useCallback(async () => {
+    const requestId = ++snapshotRequestId.current;
+    const snapshot = await readNativeStepSnapshot();
+
+    // Prevent older requests from overwriting newer data
+    if (requestId > appliedSnapshotId.current) {
+      appliedSnapshotId.current = requestId;
+      setStepSnapshot(snapshot);
+    }
+
+    return snapshot;
+  }, []);
+
+  // Android background step tracking
+  useEffect(() => {
+    const startBackgroundTracking = async () => {
+      try {
+        if (Platform.OS !== 'android') {
+          return;
+        }
+
+        if (Number(Platform.Version) >= 29) {
+          const hasPermission = await PermissionsAndroid.check(
+            PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION
+          );
+
+          if (!hasPermission) {
+            const permission = await PermissionsAndroid.request(
+              PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION
+            );
+
+            if (permission !== PermissionsAndroid.RESULTS.GRANTED) {
+              console.log('Activity recognition permission denied');
+              return;
+            }
+          }
+        }
+
+        if (Number(Platform.Version) >= 33) {
+          const hasNotificationPermission = await PermissionsAndroid.check(
+            PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
+          );
+
+          if (!hasNotificationPermission) {
+            await PermissionsAndroid.request(
+              PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
+            );
+          }
+        }
+
+        await NativeModules.StepModule.startTracking();
+
+        console.log('Background step tracking requested');
+
+        await refreshStepSnapshot();
+      } catch (error) {
+        console.log('Background tracking error:', error);
+      }
+    };
+
+    startBackgroundTracking();
+  }, [refreshStepSnapshot]);
+
+  // Read today's steps and weekly history
+  useEffect(() => {
+    if (Platform.OS !== 'android') {
       return;
     }
 
     const loadSteps = async () => {
       try {
-        let nativeSteps = 0;
-
-        if (typeof stepModule.getSteps === 'function') {
-          nativeSteps = await stepModule.getSteps();
-        } else if (typeof stepModule.getStepCount === 'function') {
-          nativeSteps = await stepModule.getStepCount();
-        } else {
-          console.log('No getSteps or getStepCount function found');
-          console.log(stepModule);
-          return;
-        }
-
-        setSteps(nativeSteps);
+        await refreshStepSnapshot();
       } catch (error) {
-        console.log('Failed to load steps:', error);
+        console.log('Failed to load native steps:', error);
       }
     };
 
     loadSteps();
 
+    // Refresh every 3 seconds while the app is active
     const interval = setInterval(() => {
-      loadSteps();
+      if (AppState.currentState === 'active') {
+        loadSteps();
+      }
     }, 3000);
+
+    // Refresh immediately when returning to the app
+    const subscription = AppState.addEventListener(
+      'change',
+      (nextAppState) => {
+        if (nextAppState === 'active') {
+          loadSteps();
+        }
+      }
+    );
+
+    return () => {
+      clearInterval(interval);
+      subscription.remove();
+    };
+  }, [refreshStepSnapshot]);
+
+  // Save daily goal
+  const handleChangeGoal = async (newGoal: number) => {
+    try {
+      setGoal(newGoal);
+
+      await AsyncStorage.setItem(
+        'dailyGoal',
+        String(newGoal)
+      );
+    } catch (error) {
+      console.log('Failed to save daily goal:', error);
+    }
+  };
+
+  // Start exercise
+  const handleStartExercise = async () => {
+    if (exerciseBusy.current || isExerciseActive) {
+      return;
+    }
+
+    exerciseBusy.current = true;
+
+    try {
+      const snapshot = await refreshStepSnapshot();
+
+      setExerciseStartSteps(snapshot.totalSteps);
+      setFinishedExerciseSteps(0);
+      setExerciseDurationSeconds(0);
+      setExerciseStartTime(Date.now());
+      setIsExerciseActive(true);
+    } catch (error) {
+      console.log('Failed to start exercise:', error);
+    } finally {
+      exerciseBusy.current = false;
+    }
+  };
+
+  // Stop exercise and save session
+  const handleStopExercise = async () => {
+    if (exerciseBusy.current || !isExerciseActive) {
+      return;
+    }
+
+    exerciseBusy.current = true;
+
+    try {
+      const snapshot = await refreshStepSnapshot();
+
+      const finalExerciseSteps = Math.max(
+        snapshot.totalSteps - exerciseStartSteps,
+        0
+      );
+
+      const finalDurationSeconds = exerciseStartTime !== null
+        ? Math.floor((Date.now() - exerciseStartTime) / 1000)
+        : exerciseDurationSeconds;
+
+      const finalDistanceKm = Number(
+        (
+          (finalExerciseSteps * exerciseStepLengthMeters) / 1000
+        ).toFixed(2)
+      );
+
+      const finalCalories = Math.round(
+        finalExerciseSteps * exerciseCaloriesPerStep
+      );
+
+      setFinishedExerciseSteps(finalExerciseSteps);
+      setExerciseDurationSeconds(finalDurationSeconds);
+      setIsExerciseActive(false);
+      setExerciseStartTime(null);
+
+      if (finalExerciseSteps === 0) {
+        return;
+      }
+
+      const newSession: ExerciseSession = {
+        id: `${Date.now()}`,
+        type: exerciseType,
+        date: new Date().toISOString(),
+        durationSeconds: finalDurationSeconds,
+        steps: finalExerciseSteps,
+        distanceKm: finalDistanceKm,
+        calories: finalCalories,
+      };
+
+      const updatedHistory = [
+        newSession,
+        ...exerciseHistory,
+      ].slice(0, 10);
+
+      setExerciseHistory(updatedHistory);
+
+      await AsyncStorage.setItem(
+        'exerciseHistory',
+        JSON.stringify(updatedHistory)
+      );
+    } catch (error) {
+      console.log('Failed to stop or save exercise:', error);
+    } finally {
+      exerciseBusy.current = false;
+    }
+  };
+
+  // Reset exercise without resetting daily steps
+  const handleResetExercise = () => {
+    if (exerciseBusy.current) {
+      return;
+    }
+
+    setIsExerciseActive(false);
+    setExerciseStartTime(null);
+    setExerciseStartSteps(totalSteps);
+    setFinishedExerciseSteps(0);
+    setExerciseDurationSeconds(0);
+  };
+
+  // Prevent changing exercise type during an active session
+  const handleChangeExerciseType = (type: 'walk' | 'run') => {
+    if (!isExerciseActive && !exerciseBusy.current) {
+      setExerciseType(type);
+    }
+  };
+
+  // Load saved exercise history
+  useEffect(() => {
+    const loadExerciseHistory = async () => {
+      try {
+        const storedHistory = await AsyncStorage.getItem(
+          'exerciseHistory'
+        );
+
+        if (storedHistory) {
+          setExerciseHistory(JSON.parse(storedHistory));
+        }
+      } catch (error) {
+        console.log('Failed to load exercise history:', error);
+      }
+    };
+
+    loadExerciseHistory();
+  }, []);
+
+  // Exercise timer
+  useEffect(() => {
+    if (!isExerciseActive || exerciseStartTime === null) {
+      return;
+    }
+
+    const interval = setInterval(() => {
+      const duration = Math.floor(
+        (Date.now() - exerciseStartTime) / 1000
+      );
+
+      setExerciseDurationSeconds(duration);
+    }, 1000);
 
     return () => {
       clearInterval(interval);
     };
-  }, []);
+  }, [isExerciseActive, exerciseStartTime]);
 
-  // 2. History laadimine
-  useEffect(() => {
-    const loadHistory = async () => {
-      try {
-        const stored = await AsyncStorage.getItem('stepHistory');
+  // Clear exercise history
+  const handleClearExerciseHistory = async () => {
+    if (exerciseBusy.current) {
+      return;
+    }
 
-        if (stored) {
-          setHistory(JSON.parse(stored));
-        }
-      } catch (error) {
-        console.log(error);
-      }
-    };
+    exerciseBusy.current = true;
 
-    loadHistory();
-  }, []);
-
-  // 3. Tänase päeva sammude salvestamine
-  useEffect(() => {
-    const saveHistory = async () => {
-      try {
-        const today = new Date().toISOString().split('T')[0];
-
-        const updatedHistory = {
-          ...history,
-          [today]: steps,
-        };
-
-        setHistory(updatedHistory);
-        await AsyncStorage.setItem('stepHistory', JSON.stringify(updatedHistory));
-      } catch (error) {
-        console.log(error);
-      }
-    };
-
-    saveHistory();
-  }, [steps]);
-
-const handleChangeGoal = async (newGoal: number) => {
-  try {
-    setGoal(newGoal);
-    await AsyncStorage.setItem('dailyGoal', String(newGoal));
-  } catch (error) {
-    console.log(error);
-  }
-};
-
-useEffect(() => {
-  if (isExerciseActive) {
-    const currentExerciseSteps = Math.max(steps - exerciseStartSteps, 0);
-    setExerciseSteps(currentExerciseSteps);
-  }
-}, [steps, isExerciseActive, exerciseStartSteps]);
-
-const handleStartExercise = () => {
-  setExerciseStartSteps(steps);
-  setExerciseSteps(0);
-  setExerciseDurationSeconds(0);
-  setExerciseStartTime(Date.now());
-  setIsExerciseActive(true);
-};
-
-const handleStopExercise = async () => {
-  const finalExerciseSteps = Math.max(steps - exerciseStartSteps, 0);
-
-  const finalDurationSeconds = exerciseStartTime
-    ? Math.floor((Date.now() - exerciseStartTime) / 1000)
-    : exerciseDurationSeconds;
-
-  const finalDistanceKm = Number(
-    ((finalExerciseSteps * exerciseStepLengthMeters) / 1000).toFixed(2)
-  );
-
-  const finalCalories = Math.round(finalExerciseSteps * exerciseCaloriesPerStep);
-
-  setExerciseSteps(finalExerciseSteps);
-  setExerciseDurationSeconds(finalDurationSeconds);
-  setIsExerciseActive(false);
-  setExerciseStartTime(null);
-
-  if (finalExerciseSteps === 0) {
-    return;
-  }
-
-  const newSession: ExerciseSession = {
-    id: `${Date.now()}`,
-    type: exerciseType,
-    date: new Date().toISOString(),
-    durationSeconds: finalDurationSeconds,
-    steps: finalExerciseSteps,
-    distanceKm: finalDistanceKm,
-    calories: finalCalories,
-  };
-
-  const updatedHistory = [newSession, ...exerciseHistory].slice(0, 10);
-
-  try {
-    setExerciseHistory(updatedHistory);
-    await AsyncStorage.setItem('exerciseHistory', JSON.stringify(updatedHistory));
-  } catch (error) {
-    console.log(error);
-  }
-};
-
-const handleResetExercise = () => {
-  setIsExerciseActive(false);
-  setExerciseStartTime(null);
-  setExerciseStartSteps(steps);
-  setExerciseSteps(0);
-  setExerciseDurationSeconds(0);
-};
-
-useEffect(() => {
-  const loadExerciseHistory = async () => {
     try {
-      const storedHistory = await AsyncStorage.getItem('exerciseHistory');
-
-      if (storedHistory) {
-        setExerciseHistory(JSON.parse(storedHistory));
-      }
+      await AsyncStorage.removeItem('exerciseHistory');
+      setExerciseHistory([]);
     } catch (error) {
-      console.log(error);
+      console.log('Failed to clear exercise history:', error);
+    } finally {
+      exerciseBusy.current = false;
     }
   };
 
-  loadExerciseHistory();
-}, []);
-
-useEffect(() => {
-  if (!isExerciseActive || !exerciseStartTime) {
-    return;
+  // Startup splash screen
+  if (showStartupSplash) {
+    return <StartupSplash />;
   }
 
-  const interval = setInterval(() => {
-    const duration = Math.floor((Date.now() - exerciseStartTime) / 1000);
-    setExerciseDurationSeconds(duration);
-  }, 1000);
+  return (
+    <LinearGradient
+      colors={colors.backgroundGradient}
+      style={styles.container}
+    >
+      <ScrollView showsVerticalScrollIndicator={false}>
+        <View style={styles.content}>
 
-  return () => {
-    clearInterval(interval);
-  };
-}, [isExerciseActive, exerciseStartTime]);
+          <Text style={[styles.title, { color: colors.text }]}>
+            Walk N More
+          </Text>
 
-const handleClearExerciseHistory = async () => {
-  try {
-    setExerciseHistory([]);
-    await AsyncStorage.removeItem('exerciseHistory');
-  } catch (error) {
-    console.log(error);
-  }
-};
+          <ThemeToggle
+            isDarkMode={isDarkMode}
+            onToggle={toggleTheme}
+            colors={colors}
+          />
 
-if (showStartupSplash) {
-  return <StartupSplash />;
-}
+          <ProgressRing
+            steps={steps}
+            goal={goal}
+            colors={colors}
+          />
 
-return (
-  <LinearGradient colors={colors.backgroundGradient} style={styles.container}>
-    <ScrollView showsVerticalScrollIndicator={false}>
-      <View style={styles.content}>
-        <Text style={[styles.title, { color: colors.text }]}>Walk N More</Text>
-
-       <ThemeToggle
-         isDarkMode={isDarkMode}
-         onToggle={toggleTheme}
-         colors={colors}
-       />
-
-          <ProgressRing steps={steps} goal={goal} colors={colors} />
-
-          <GoalSelector goal={goal} onChangeGoal={handleChangeGoal} colors={colors} />
+          <GoalSelector
+            goal={goal}
+            onChangeGoal={handleChangeGoal}
+            colors={colors}
+          />
 
           <ExerciseCard
-          isActive={isExerciseActive}
+            isActive={isExerciseActive}
             exerciseType={exerciseType}
             exerciseSteps={exerciseSteps}
             exerciseDistanceKm={exerciseDistanceKm}
             exerciseCalories={exerciseCalories}
-            onChangeExerciseType={setExerciseType}
+            onChangeExerciseType={handleChangeExerciseType}
             onStart={handleStartExercise}
             onStop={handleStopExercise}
             onReset={handleResetExercise}
@@ -307,22 +493,74 @@ return (
             onClearHistory={handleClearExerciseHistory}
           />
 
-<View style={styles.statsRow}>
-  <View style={[styles.statCard, { backgroundColor: colors.card }]}>
-    <Text style={[styles.statValue, { color: colors.text }]}>{distanceKm} km</Text>
-    <Text style={[styles.statLabel, { color: colors.muted }]}>Distance</Text>
-  </View>
+          <View style={styles.statsRow}>
 
-  <View style={[styles.statCard, { backgroundColor: colors.card }]}>
-    <Text style={[styles.statValue, { color: colors.text }]}>{calories}</Text>
-    <Text style={[styles.statLabel, { color: colors.muted }]}>Calories</Text>
-  </View>
-</View>
+            <View
+              style={[
+                styles.statCard,
+                { backgroundColor: colors.card },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.statValue,
+                  { color: colors.text },
+                ]}
+              >
+                {distanceKm} km
+              </Text>
 
-          <WeeklyGraph history={history} colors={colors} />
-          <Text style={[styles.footerText, { color: colors.muted }]}>
+              <Text
+                style={[
+                  styles.statLabel,
+                  { color: colors.muted },
+                ]}
+              >
+                Distance
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.statCard,
+                { backgroundColor: colors.card },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.statValue,
+                  { color: colors.text },
+                ]}
+              >
+                {calories}
+              </Text>
+
+              <Text
+                style={[
+                  styles.statLabel,
+                  { color: colors.muted },
+                ]}
+              >
+                Calories
+              </Text>
+            </View>
+
+          </View>
+
+          <WeeklyGraph
+            history={history}
+            colors={colors}
+          />
+
+          <Text
+            style={[
+              styles.footerText,
+              { color: colors.muted },
+            ]}
+          >
             Powered by VikingGroup. All Rights Reserved.
           </Text>
+
         </View>
       </ScrollView>
     </LinearGradient>
@@ -444,7 +682,8 @@ const styles = StyleSheet.create({
     color: '#008CFF',
     letterSpacing: 1.2,
   },
-footerText: {
+
+  footerText: {
     marginTop: 8,
     marginBottom: 24,
     textAlign: 'center',
