@@ -9,6 +9,8 @@ import {
   PermissionsAndroid,
   Platform,
   AppState,
+  TouchableOpacity,
+  Alert,
 } from 'react-native';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -28,6 +30,8 @@ import StartupSplash from '../../components/StartupSplash';
 type StepSnapshot = {
   history: Record<string, number>;
   totalSteps: number;
+  trackingEnabled: boolean;
+  trackingRunning: boolean;
 };
 
 // Local date instead of UTC date
@@ -71,10 +75,14 @@ async function readNativeStepSnapshot(): Promise<StepSnapshot> {
 export default function HomeScreen() {
   const [showStartupSplash, setShowStartupSplash] = useState(true);
 
-  const [stepSnapshot, setStepSnapshot] = useState<StepSnapshot>({
-    history: {},
-    totalSteps: 0,
-  });
+const [stepSnapshot, setStepSnapshot] = useState<StepSnapshot>({
+  history: {},
+  totalSteps: 0,
+  trackingEnabled: false,
+  trackingRunning: false,
+});
+
+  const [trackingBusy, setTrackingBusy] = useState(false);
 
   const [goal, setGoal] = useState(8000);
 
@@ -207,7 +215,7 @@ export default function HomeScreen() {
           }
         }
 
-        await NativeModules.StepModule.startTracking();
+        await NativeModules.StepModule.ensureTracking();
 
         console.log('Background step tracking requested');
 
@@ -258,6 +266,63 @@ export default function HomeScreen() {
       subscription.remove();
     };
   }, [refreshStepSnapshot]);
+
+// Pause or resume background step tracking
+const handleToggleTracking = async () => {
+  if (trackingBusy) {
+    return;
+  }
+
+  if (isExerciseActive) {
+    Alert.alert(
+      'Exercise active',
+      'Please stop your exercise before changing step tracking.'
+    );
+    return;
+  }
+
+  setTrackingBusy(true);
+
+  try {
+    const snapshot = await refreshStepSnapshot();
+
+    if (snapshot.trackingRunning) {
+      await NativeModules.StepModule.stopTracking();
+    } else {
+      if (
+        Platform.OS === 'android' &&
+        Number(Platform.Version) >= 29
+      ) {
+        const permission = await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION
+        );
+
+        if (permission !== PermissionsAndroid.RESULTS.GRANTED) {
+          Alert.alert(
+            'Permission required',
+            'Please allow physical activity recognition in your phone settings.'
+          );
+          return;
+        }
+      }
+
+      await NativeModules.StepModule.startTracking();
+    }
+
+    await refreshStepSnapshot();
+
+  } catch (error) {
+    console.log('Tracking toggle error:', error);
+
+    Alert.alert(
+      'Step tracking',
+      'Unable to change step tracking. Please try again.'
+    );
+
+  } finally {
+    setTrackingBusy(false);
+  }
+};
 
   // Save daily goal
   const handleChangeGoal = async (newGoal: number) => {
@@ -467,6 +532,79 @@ export default function HomeScreen() {
             goal={goal}
             colors={colors}
           />
+
+<View
+  style={[
+    styles.trackingCard,
+    { backgroundColor: colors.card },
+  ]}
+>
+  <View style={styles.trackingRow}>
+    <View style={styles.trackingInfo}>
+      <Text
+        style={[
+          styles.trackingTitle,
+          { color: colors.text },
+        ]}
+      >
+        Step tracking
+      </Text>
+
+      <Text
+        style={[
+          styles.trackingStatus,
+          {
+            color: stepSnapshot.trackingRunning
+              ? '#22C55E'
+              : colors.muted,
+          },
+        ]}
+      >
+        {stepSnapshot.trackingRunning
+          ? '● Active'
+          : stepSnapshot.trackingEnabled
+            ? '● Not running'
+            : '● Paused'}
+      </Text>
+    </View>
+
+    <TouchableOpacity
+      accessibilityRole="button"
+      disabled={trackingBusy || isExerciseActive}
+      onPress={handleToggleTracking}
+      style={[
+        styles.trackingButton,
+        {
+          backgroundColor: stepSnapshot.trackingRunning
+            ? '#64748B'
+            : '#008CFF',
+          opacity: trackingBusy || isExerciseActive
+            ? 0.5
+            : 1,
+        },
+      ]}
+    >
+      <Text style={styles.trackingButtonText}>
+        {trackingBusy
+          ? 'Please wait...'
+          : stepSnapshot.trackingRunning
+            ? 'Pause'
+            : 'Resume'}
+      </Text>
+    </TouchableOpacity>
+  </View>
+
+  <Text
+    style={[
+      styles.trackingDescription,
+      { color: colors.muted },
+    ]}
+  >
+    {stepSnapshot.trackingRunning
+      ? 'Your steps are being tracked in the background.'
+      : 'Step tracking is currently inactive.'}
+  </Text>
+</View>
 
           <GoalSelector
             goal={goal}
@@ -681,6 +819,52 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#008CFF',
     letterSpacing: 1.2,
+  },
+
+  trackingCard: {
+    borderRadius: 24,
+    padding: 18,
+    marginTop: 16,
+    marginBottom: 8,
+  },
+
+  trackingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+
+  trackingInfo: {
+    flex: 1,
+  },
+
+  trackingTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+  },
+
+  trackingStatus: {
+    fontSize: 13,
+    fontWeight: '600',
+    marginTop: 4,
+  },
+
+  trackingButton: {
+    paddingHorizontal: 20,
+    paddingVertical: 11,
+    borderRadius: 14,
+  },
+
+  trackingButtonText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+
+  trackingDescription: {
+    fontSize: 12,
+    marginTop: 12,
+    lineHeight: 18,
   },
 
   footerText: {

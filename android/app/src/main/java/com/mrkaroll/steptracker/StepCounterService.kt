@@ -15,8 +15,11 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.IBinder
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -29,15 +32,35 @@ class StepCounterService : Service(), SensorEventListener {
         const val CHANNEL_ID = "walk_n_more_steps"
         const val NOTIFICATION_ID = 1001
         const val PREFS_NAME = "walk_n_more_native_steps"
-        const val ACTION_STOP = "com.mrkaroll.steptracker.STOP_TRACKING"
+        const val KEY_TRACKING_ENABLED = "trackingEnabled"
+
+        const val ACTION_STOP =
+            "com.vikinggroup.walknmore.STOP_TRACKING"
+
+        @Volatile
+        var isTracking = false
+            private set
     }
 
     private lateinit var sensorManager: SensorManager
     private var lastSensorValue: Long? = null
     private var registered = false
 
+    private val handler = Handler(Looper.getMainLooper())
+    private var lastNotificationText = ""
+
     private val prefs by lazy {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    private val notificationUpdater = object : Runnable {
+
+        override fun run() {
+            if (registered) {
+                updateNotification()
+                handler.postDelayed(this, 3000L)
+            }
+        }
     }
 
     override fun onCreate() {
@@ -56,6 +79,17 @@ class StepCounterService : Service(), SensorEventListener {
     ): Int {
 
         if (intent?.action == ACTION_STOP) {
+
+            prefs.edit()
+                .putBoolean(KEY_TRACKING_ENABLED, false)
+                .apply()
+
+            stopSelf()
+
+            return START_NOT_STICKY
+        }
+
+        if (!prefs.getBoolean(KEY_TRACKING_ENABLED, false)) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -69,44 +103,80 @@ class StepCounterService : Service(), SensorEventListener {
             return START_NOT_STICKY
         }
 
-        val notification = createNotification()
+        try {
 
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
+            lastNotificationText = getNotificationText()
+
+            val notification = createNotification(
+                lastNotificationText
             )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
 
-        if (!registered) {
-            val stepSensor =
-                sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+            if (Build.VERSION.SDK_INT >= 34) {
 
-            if (stepSensor == null) {
-                stopSelf()
-                return START_NOT_STICKY
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
+                )
+
+            } else {
+
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification
+                )
             }
-
-            registered = sensorManager.registerListener(
-                this,
-                stepSensor,
-                SensorManager.SENSOR_DELAY_NORMAL
-            )
 
             if (!registered) {
-                stopSelf()
-                return START_NOT_STICKY
-            }
-        }
 
-        return START_STICKY
+                val stepSensor =
+                    sensorManager.getDefaultSensor(
+                        Sensor.TYPE_STEP_COUNTER
+                    )
+
+                if (stepSensor == null) {
+                    Log.e("WalkNMore", "Step sensor unavailable")
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+
+                registered = sensorManager.registerListener(
+                    this,
+                    stepSensor,
+                    SensorManager.SENSOR_DELAY_NORMAL
+                )
+
+                if (!registered) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+            }
+
+            isTracking = true
+
+            handler.removeCallbacks(notificationUpdater)
+            handler.postDelayed(notificationUpdater, 3000L)
+
+            Log.d("WalkNMore", "Step tracking service started")
+
+            return START_STICKY
+
+        } catch (e: Exception) {
+
+            Log.e("WalkNMore", "Failed to start tracking", e)
+
+            stopSelf()
+
+            return START_NOT_STICKY
+        }
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
-        if (event?.sensor?.type != Sensor.TYPE_STEP_COUNTER) {
+
+        if (
+            event?.sensor?.type != Sensor.TYPE_STEP_COUNTER ||
+            !prefs.getBoolean(KEY_TRACKING_ENABLED, false)
+        ) {
             return
         }
 
@@ -115,7 +185,10 @@ class StepCounterService : Service(), SensorEventListener {
 
         lastSensorValue = currentValue
 
-        if (previousValue == null || currentValue < previousValue) {
+        if (
+            previousValue == null ||
+            currentValue < previousValue
+        ) {
             return
         }
 
@@ -126,12 +199,10 @@ class StepCounterService : Service(), SensorEventListener {
         }
 
         val eventTime = System.currentTimeMillis() -
-                (SystemClock.elapsedRealtimeNanos() - event.timestamp) / 1000000L
+                (SystemClock.elapsedRealtimeNanos() - event.timestamp) /
+                1000000L
 
-        val day = SimpleDateFormat(
-            "yyyy-MM-dd",
-            Locale.US
-        ).format(Date(eventTime))
+        val day = getDateKey(Date(eventTime))
 
         val history = JSONObject(
             prefs.getString("history", "{}") ?: "{}"
@@ -150,14 +221,47 @@ class StepCounterService : Service(), SensorEventListener {
             .putLong("totalSteps", totalSteps)
             .apply()
 
-        android.util.Log.d(
+        Log.d(
             "WalkNMore",
             "$day: $updatedSteps steps"
         )
     }
 
+    private fun getDateKey(date: Date = Date()): String {
+
+        return SimpleDateFormat(
+            "yyyy-MM-dd",
+            Locale.US
+        ).format(date)
+    }
+
+    private fun getTodaySteps(): Long {
+
+        val history = JSONObject(
+            prefs.getString("history", "{}") ?: "{}"
+        )
+
+        return history.optLong(
+            getDateKey(),
+            0
+        )
+    }
+
+    private fun getNotificationText(): String {
+
+        val formattedSteps = String.format(
+            Locale.getDefault(),
+            "%,d",
+            getTodaySteps()
+        )
+
+        return "$formattedSteps steps today"
+    }
+
     private fun createNotificationChannel() {
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Step tracking",
@@ -171,9 +275,37 @@ class StepCounterService : Service(), SensorEventListener {
         }
     }
 
-    private fun createNotification(): Notification {
+    private fun updateNotification() {
 
-        val openIntent = Intent(this, MainActivity::class.java)
+        val notificationText = getNotificationText()
+
+        if (notificationText == lastNotificationText) {
+            return
+        }
+
+        lastNotificationText = notificationText
+
+        val manager =
+            getSystemService(Context.NOTIFICATION_SERVICE)
+                    as NotificationManager
+
+        manager.notify(
+            NOTIFICATION_ID,
+            createNotification(notificationText)
+        )
+    }
+
+    private fun createNotification(
+        notificationText: String
+    ): Notification {
+
+        val openIntent = Intent(
+            this,
+            MainActivity::class.java
+        ).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
 
         val openPendingIntent = PendingIntent.getActivity(
             this,
@@ -198,13 +330,18 @@ class StepCounterService : Service(), SensorEventListener {
                     PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(
+            this,
+            CHANNEL_ID
+        )
             .setContentTitle("Walk N More")
-            .setContentText("Tracking your daily steps")
+            .setContentText(notificationText)
             .setSmallIcon(android.R.drawable.ic_menu_directions)
             .setContentIntent(openPendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
                 "Stop tracking",
@@ -219,7 +356,19 @@ class StepCounterService : Service(), SensorEventListener {
     ) {}
 
     override fun onDestroy() {
-        sensorManager.unregisterListener(this)
+
+        handler.removeCallbacks(notificationUpdater)
+
+        if (registered) {
+            sensorManager.unregisterListener(this)
+        }
+
+        registered = false
+        isTracking = false
+        lastSensorValue = null
+
+        Log.d("WalkNMore", "Step tracking service stopped")
+
         super.onDestroy()
     }
 
