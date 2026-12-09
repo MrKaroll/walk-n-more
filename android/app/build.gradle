@@ -89,7 +89,7 @@ android {
 
     namespace 'com.mrkaroll.steptracker'
     defaultConfig {
-        applicationId 'com.mrkaroll.steptracker'
+        applicationId 'com.vikinggroup.walknmore'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
