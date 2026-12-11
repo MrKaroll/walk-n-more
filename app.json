@@ -40,7 +40,9 @@
             "backgroundColor": "#07111F"
           }
         }
-      ]
+      ],
+      "expo-font",
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true,
